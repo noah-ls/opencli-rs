@@ -31,10 +31,14 @@ pipeline:
           var v = i.item;
           var a = v.author || {};
           var s = v.stats || {};
+          var id = v.id || '';
+          var author = a.uniqueId || '';
           return {
             rank: idx + 1,
+            id: id,
+            url: (id && author) ? ('https://www.tiktok.com/@' + author + '/video/' + id) : '',
             desc: (v.desc || '').replace(/\n/g, ' ').substring(0, 100),
-            author: a.uniqueId || '',
+            author: author,
             plays: s.playCount || 0,
             likes: s.diggCount || 0,
             comments: s.commentCount || 0,
@@ -43,4 +47,4 @@ pipeline:
         });
       })()
 
-columns: [rank, desc, author, plays, likes, comments, shares]
+columns: [rank, id, url, desc, author, plays, likes, comments, shares]
