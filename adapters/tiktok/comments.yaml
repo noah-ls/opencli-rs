@@ -1,0 +1,161 @@
+site: tiktok
+name: comments
+description: Read comments from a TikTok video URL
+domain: www.tiktok.com
+strategy: cookie
+browser: true
+
+args:
+  url:
+    positional: true
+    type: str
+    required: true
+    description: TikTok video URL
+  limit:
+    type: int
+    default: 20
+    description: Number of top-level comments to return
+  scrolls:
+    type: int
+    default: 6
+    description: Number of attempts to load more comments before extracting
+  max-length:
+    type: int
+    default: 500
+    description: Maximum characters per comment text
+
+columns: [index, author, likes, replies, text]
+
+pipeline:
+  - navigate:
+      url: ${{ args.url }}
+      settleMs: 7000
+
+  - evaluate: |
+      (async () => {
+        const url = ${{ args.url | json }};
+        const limit = Math.max(1, ${{ args.limit }});
+        const scrolls = Math.max(0, ${{ args.scrolls }});
+        const maxLength = Math.max(50, ${{ args['max-length'] }});
+        const wait = (ms) => new Promise(r => setTimeout(r, ms));
+
+        const commentIcon = document.querySelector('[data-e2e="comment-icon"]');
+        if (commentIcon) {
+          const btn = commentIcon.closest('button') || commentIcon.closest('[role="button"]') || commentIcon;
+          btn.click();
+          await wait(2500);
+        }
+
+        function commentNodes() {
+          return Array.from(document.querySelectorAll('[data-e2e="comment-level-1"]'));
+        }
+
+        function extractNumber(text) {
+          const raw = String(text || '').trim();
+          if (!raw) return 0;
+          const compact = raw.replace(/,/g, '').toLowerCase();
+          const match = compact.match(/([\d.]+)\s*([km])?/);
+          if (!match) return 0;
+          let value = parseFloat(match[1]);
+          if (!Number.isFinite(value)) return 0;
+          if (match[2] === 'k') value *= 1000;
+          if (match[2] === 'm') value *= 1000000;
+          return Math.round(value);
+        }
+
+        function commentText(el) {
+          const candidates = [
+            '[data-e2e="comment-level-1"] span[data-e2e]',
+            '[data-e2e="comment-text"]',
+            '[data-e2e="comment-content"]',
+            '[data-e2e="comment-level-1"] p',
+            '[data-e2e="comment-level-1"] span'
+          ];
+          for (const selector of candidates) {
+            const nodes = Array.from(el.querySelectorAll(selector));
+            for (const node of nodes) {
+              const text = (node.innerText || node.textContent || '').trim();
+              if (!text) continue;
+              if (text === 'Like' || text === 'Reply') continue;
+              if (/^\d+[smhdw]$/i.test(text)) continue;
+              return text;
+            }
+          }
+          return '';
+        }
+
+        function authorText(el) {
+          const selectors = [
+            'a[href*="/@"]',
+            '[data-e2e="comment-username-1"]',
+            '[data-e2e="comment-user-name"]',
+            'h3',
+            'strong'
+          ];
+          for (const selector of selectors) {
+            const node = el.querySelector(selector);
+            const text = (node && (node.innerText || node.textContent) || '').trim();
+            if (text) return text.replace(/^@/, '');
+          }
+          return '';
+        }
+
+        function replyCount(el) {
+          const nodes = Array.from(el.querySelectorAll('span, button, a'));
+          for (const node of nodes) {
+            const text = (node.innerText || node.textContent || '').trim();
+            const match = text.match(/View\s+(\d+)\s+repl/i) || text.match(/(\d+)\s+repl/i);
+            if (match) return parseInt(match[1], 10) || 0;
+          }
+          return 0;
+        }
+
+        function likeCount(el) {
+          const candidates = Array.from(el.querySelectorAll('[data-e2e="comment-like-count"], span, strong'));
+          for (const node of candidates.reverse()) {
+            const text = (node.innerText || node.textContent || '').trim();
+            if (!text) continue;
+            if (/^like$/i.test(text) || /^reply$/i.test(text)) continue;
+            if (/^\d/.test(text) || /^[\d,.]+[km]?$/i.test(text)) {
+              const n = extractNumber(text);
+              if (n > 0) return n;
+            }
+          }
+          return 0;
+        }
+
+        let lastCount = 0;
+        for (let i = 0; i < scrolls; i++) {
+          const nodes = commentNodes();
+          if (nodes.length >= limit) break;
+          const last = nodes[nodes.length - 1];
+          if (last) {
+            last.scrollIntoView({ block: 'end', behavior: 'instant' });
+          } else {
+            window.scrollTo(0, document.body.scrollHeight);
+          }
+          await wait(1500);
+          const currentCount = commentNodes().length;
+          if (currentCount === lastCount) {
+            await wait(1000);
+          }
+          lastCount = currentCount;
+        }
+
+        const nodes = commentNodes();
+        if (nodes.length === 0) {
+          throw new Error('No comments found. The video may have comments disabled, require login, or TikTok may not have loaded them yet.');
+        }
+
+        return nodes.slice(0, limit).map((el, idx) => {
+          let text = commentText(el);
+          if (text.length > maxLength) text = text.slice(0, maxLength) + '...';
+          return {
+            index: idx + 1,
+            author: authorText(el),
+            likes: likeCount(el),
+            replies: replyCount(el),
+            text: text,
+          };
+        }).filter(item => item.text);
+      })()
